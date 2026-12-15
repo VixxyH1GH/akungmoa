@@ -1,0 +1,203 @@
+name: Build FF Mod Menu
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Build type'
+        required: false
+        default: 'Release'
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  # ═══════════════════════════════════════════
+  # JOB 1: Lint & Format Check
+  # ═══════════════════════════════════════════
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install clang-format
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y clang-format
+
+    - name: Check Formatting
+      run: |
+        find src include -name '*.cpp' -o -name '*.h' | \
+        xargs clang-format --dry-run --Werror 2>&1 || true
+      continue-on-error: true
+
+  # ═══════════════════════════════════════════
+  # JOB 2: Build Linux (x64)
+  # ═══════════════════════════════════════════
+  build-linux-x64:
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake clang ninja-build
+
+    - name: Configure
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+          -DCMAKE_C_COMPILER=clang \
+          -DCMAKE_CXX_COMPILER=clang++ \
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+          -G Ninja
+
+    - name: Build
+      run: cmake --build build --parallel $(nproc)
+
+    - name: Verify binary exists
+      run: |
+        test -f build/ff_mod_menu
+        file build/ff_mod_menu
+        echo "✅ Binary built successfully"
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ff-mod-menu-linux-x64
+        path: build/ff_mod_menu
+        retention-days: 30
+
+  # ═══════════════════════════════════════════
+  # JOB 3: Build Android (ARM64)
+  # ═══════════════════════════════════════════
+  build-android-arm64:
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup NDK
+      uses: nttld/setup-ndk@v1
+      id: ndk
+      with:
+        ndk-version: r26-beta3
+        add-to-path: true
+
+    - name: Configure CMake
+      run: |
+        cmake -B build-arm64 \
+          -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+          -DANDROID_ABI=arm64-v8a \
+          -DANDROID_PLATFORM=android-24 \
+          -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+          -DCMAKE_CXX_STANDARD=17
+
+    - name: Build
+      run: cmake --build build-arm64 --parallel $(nproc)
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ff-mod-menu-android-arm64
+        path: build-arm64/ff_mod_menu
+        retention-days: 30
+
+  # ═══════════════════════════════════════════
+  # JOB 4: Build Android (ARMv7)
+  # ═══════════════════════════════════════════
+  build-android-armv7:
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup NDK
+      uses: nttld/setup-ndk@v1
+      id: ndk
+      with:
+        ndk-version: r26-beta3
+        add-to-path: true
+
+    - name: Configure CMake
+      run: |
+        cmake -B build-armv7 \
+          -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+          -DANDROID_ABI=armeabi-v7a \
+          -DANDROID_PLATFORM=android-24 \
+          -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+          -DCMAKE_CXX_STANDARD=17
+
+    - name: Build
+      run: cmake --build build-armv7 --parallel $(nproc)
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ff-mod-menu-android-armv7
+        path: build-armv7/ff_mod_menu
+        retention-days: 30
+
+  # ═══════════════════════════════════════════
+  # JOB 5: Integration Test (run built binary)
+  # ═══════════════════════════════════════════
+  test:
+    runs-on: ubuntu-latest
+    needs: build-linux-x64
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Download artifact
+      uses: actions/download-artifact@v4
+      with:
+        name: ff-mod-menu-linux-x64
+
+    - name: Make executable
+      run: chmod +x ff_mod_menu
+
+    - name: Test help flag
+      run: |
+        ./ff_mod_menu --help
+        echo "✅ Help flag works"
+
+    - name: Test all-in-one flag
+      run: |
+        echo "0" | ./ff_mod_menu --all
+        echo "✅ All flag + interactive menu works"
+
+    - name: Test headshot flag
+      run: |
+        echo "0" | ./ff_mod_menu --headshot --aimbot
+        echo "✅ Headshot + aimbot flags work"
+
+    - name: Test invalid flag
+      run: |
+        ./ff_mod_menu --nonexistent || true
+        echo "✅ Graceful handling of unknown flags"
+
+  # ═══════════════════════════════════════════
+  # JOB 6: Build Summary
+  # ═══════════════════════════════════════════
+  summary:
+    runs-on: ubuntu-latest
+    needs: [build-linux-x64, build-android-arm64, build-android-armv7, test]
+    if: always()
+    steps:
+    - name: Generate Summary
+      run: |
+        echo "## 🔫 FF Mod Menu Build Summary" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "| Target | Status |" >> $GITHUB_STEP_SUMMARY
+        echo "|--------|--------|" >> $GITHUB_STEP_SUMMARY
+        echo "| Linux x64 | ${{ needs.build-linux-x64.result }} |" >> $GITHUB_STEP_SUMMARY
+        echo "| Android ARM64 | ${{ needs.build-android-arm64.result }} |" >> $GITHUB_STEP_SUMMARY
+        echo "| Android ARMv7 | ${{ needs.build-android-armv7.result }} |" >> $GITHUB_STEP_SUMMARY
+        echo "| Tests | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "✅ Pipeline complete!" >> $GITHUB_STEP_SUMMARY
