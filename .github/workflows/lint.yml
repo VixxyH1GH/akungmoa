@@ -1,0 +1,61 @@
+name: Code Quality
+
+on:
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  cppcheck:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install cppcheck
+      run: sudo apt-get install -y cppcheck
+
+    - name: Run cppcheck
+      run: |
+        cppcheck \
+          --enable=warning,performance,portability \
+          --std=c++17 \
+          --include=include/ \
+          --error-exitcode=1 \
+          src/ include/ \
+          2>&1 | tee cppcheck-report.txt
+      continue-on-error: true
+
+    - name: Upload Report
+      uses: actions/upload-artifact@v4
+      with:
+        name: cppcheck-report
+        path: cppcheck-report.txt
+
+  headers-check:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Check header guards
+      run: |
+        echo "Checking #pragma once in all headers..."
+        FAILED=0
+        for f in include/*.h; do
+          if ! grep -q "pragma once" "$f"; then
+            echo "❌ Missing pragma once: $f"
+            FAILED=1
+          else
+            echo "✅ $f"
+          fi
+        done
+        exit $FAILED
+
+    - name: Check includes resolve
+      run: |
+        sudo apt-get install -y clang
+        for f in include/*.h; do
+          echo "#include \"$(basename $f)\"" > /tmp/test_include.cpp
+          echo "int main(){}" >> /tmp/test_include.cpp
+          clang++ -std=c++17 -Iinclude -fsyntax-only /tmp/test_include.cpp \
+            && echo "✅ $f compiles" \
+            || echo "⚠️ $f has issues"
+        done
